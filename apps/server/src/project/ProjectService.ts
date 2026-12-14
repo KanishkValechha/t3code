@@ -1,6 +1,9 @@
 import {
   CommandId,
+  isListedThreadLineage,
+  isOlderSettledThreadShell,
   type OrchestrationProjectShell,
+  type ProjectDeleteConfirmedThreads,
   PROJECT_TRACKED_FOLDERS_MAX,
   ProjectId,
   type Project,
@@ -75,6 +78,7 @@ export interface ProjectDeleteInput {
   readonly commandId: CommandId;
   readonly projectId: ProjectId;
   readonly force?: boolean;
+  readonly confirmedThreads?: ProjectDeleteConfirmedThreads;
 }
 
 export class ProjectNotFoundError extends Schema.TaggedError<ProjectNotFoundError>()(
@@ -101,10 +105,13 @@ export class ProjectConflictError extends Schema.TaggedError<ProjectConflictErro
 
 export class ProjectNotEmptyError extends Schema.TaggedError<ProjectNotEmptyError>()(
   "ProjectNotEmptyError",
-  { projectId: ProjectId },
+  { projectId: ProjectId, threadsAdded: Schema.optional(Schema.Literal(true)) },
 ) {
   override get message(): string {
-    return `Project ${this.projectId} is not empty.`;
+    // Clients show this text translated, so keep the two in step (client-runtime deleteProject).
+    return this.threadsAdded === undefined
+      ? `Project ${this.projectId} is not empty.`
+      : "New threads were added to this project after you asked to remove it, so it was kept. Review them and try again.";
   }
 }
 
@@ -883,6 +890,28 @@ export const make = Effect.gen(function* () {
     );
     if (projectThreads.length > 0 && input.force !== true) {
       return yield* new ProjectNotEmptyError({ projectId });
+    }
+    const { confirmedThreads } = input;
+    if (confirmedThreads !== undefined) {
+      const confirmedIds = new Set(confirmedThreads.threadIds);
+      const unconfirmed = snapshot.threads.filter(
+        (thread) => isListedThreadLineage(thread.lineage) && !confirmedIds.has(thread.id),
+      );
+      // Clients do not hold older settled threads, so the confirm covers them by its cut and
+      // count. The count catches imports, which arrive already settled before the cut.
+      const { olderSettled } = confirmedThreads;
+      const beforeMs =
+        olderSettled === undefined
+          ? null
+          : Option.getOrNull(
+              Option.map(DateTime.make(olderSettled.before), DateTime.toEpochMillis),
+            );
+      const added =
+        unconfirmed.length > (olderSettled?.count ?? 0) ||
+        unconfirmed.some(
+          (thread) => beforeMs === null || !isOlderSettledThreadShell(thread, beforeMs),
+        );
+      if (added) return yield* new ProjectNotEmptyError({ projectId, threadsAdded: true });
     }
     // Delete children durably before the project so a failed cascade can be retried.
     yield* Effect.forEach(

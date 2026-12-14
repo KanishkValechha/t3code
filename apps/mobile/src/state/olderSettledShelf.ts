@@ -154,3 +154,8 @@ export function useOlderSettledCount(
   );
   return project === null ? 0 : (older?.counts.get(project.id) ?? 0);
 }
+
+/** Where an environment's shell cut older settled threads, if it did, and their counts. */
+export function readOlderSettled(environmentId: EnvironmentId): OlderSettled | null {
+  return appAtomRegistry.get(olderSettledThreads.olderSettledAtom(environmentId));
+}

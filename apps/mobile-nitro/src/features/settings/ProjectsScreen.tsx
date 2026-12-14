@@ -6,12 +6,14 @@ import {
   type ProjectGroup,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
+import type { EnvironmentId, ProjectDeleteConfirmedThreads } from "@t3tools/contracts";
 import {
   runAtomCommand,
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { unloadedOlderSettledCount } from "@t3tools/client-runtime/state/threads";
 import { msg, plural, part } from "gt-i18n";
 import { useState } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
@@ -22,7 +24,7 @@ import type { AddProjectRoutes, SettingsRoutes } from "../../routes.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { projectEnvironment, projectGroupsAtom } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { environmentThreadShells } from "../../state/threads.ts";
+import { environmentThreadShells, olderSettledThreads } from "../../state/threads.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import {
   ActionRow,
@@ -164,26 +166,55 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
         input: { projectId: member.id, ...input },
       }),
     );
-  const remove = (targets: ReadonlyArray<EnvironmentProject>) =>
+  const remove = (
+    targets: ReadonlyArray<EnvironmentProject>,
+    confirmedThreads: (member: EnvironmentProject) => ProjectDeleteConfirmedThreads,
+  ) =>
     void runAll(targets, (member) =>
       runAtomCommand(appAtomRegistry, projectEnvironment.delete, {
         environmentId: member.environmentId,
-        input: { projectId: member.id, force: true },
+        input: {
+          projectId: member.id,
+          force: true,
+          confirmedThreads: confirmedThreads(member),
+        },
       }),
     ).then((removed) => {
       if (removed && targets.length === members.length) navigation.goBack();
     });
-  const plan = (targets: ReadonlyArray<EnvironmentProject>) =>
-    planProjectRemoval(
+  const olderSettled = (environmentId: EnvironmentId) =>
+    appAtomRegistry.get(olderSettledThreads.olderSettledAtom(environmentId));
+  const plan = (targets: ReadonlyArray<EnvironmentProject>) => {
+    const removal = planProjectRemoval(
       {
         members: targets.map((member) => ({ ...member, environmentLabel: labelOf(member) })),
         groupMemberCount: members.length,
         hasOtherMembers: false,
         displayName,
         threads,
+        unloadedThreadCount: unloadedOlderSettledCount({
+          olderSettled,
+          scopes: targets.map((member) => ({
+            environmentId: member.environmentId,
+            projectIds: [member.id],
+          })),
+          threads,
+        }),
+        olderSettled,
       },
       m,
     );
+    // The row stays armed across renders, so any change to what it deletes disarms it.
+    const armKey = [
+      removal.confirmationMessage,
+      ...targets.flatMap((member) => [
+        `${member.environmentId}:${member.id}`,
+        ...removal.confirmedThreads(member).threadIds,
+      ]),
+    ].join("\n");
+    return { ...removal, armKey };
+  };
+  const projectRemoval = plan(members);
   const trimmed = name.trim();
 
   return (
@@ -224,26 +255,29 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
         />
       </GroupedSection>
       <GroupedSection title={m(msg("Checkouts"))}>
-        {members.flatMap((member) => [
-          <TextBlock
-            key={`${member.environmentId}:${member.id}`}
-            title={labelOf(member) ?? m(msg("Environment"))}
-            lines={[member.workspaceRoot]}
-          />,
-          ...(members.length > 1
-            ? [
-                <ConfirmRow
-                  key={`${member.environmentId}:${member.id}:remove`}
-                  icon="minus.circle"
-                  title={m(msg("Remove checkout"))}
-                  confirmTitle={plan([member]).confirmationMessage}
-                  destructive
-                  disabled={pending || !connected(member)}
-                  onConfirm={() => remove([member])}
-                />,
-              ]
-            : []),
-        ])}
+        {members.flatMap((member) => {
+          const removal = members.length > 1 ? plan([member]) : null;
+          return [
+            <TextBlock
+              key={`${member.environmentId}:${member.id}`}
+              title={labelOf(member) ?? m(msg("Environment"))}
+              lines={[member.workspaceRoot]}
+            />,
+            ...(removal === null
+              ? []
+              : [
+                  <ConfirmRow
+                    key={`${member.environmentId}:${member.id}:remove:${removal.armKey}`}
+                    icon="minus.circle"
+                    title={m(msg("Remove checkout"))}
+                    confirmTitle={removal.confirmationMessage}
+                    destructive
+                    disabled={pending || !connected(member)}
+                    onConfirm={() => remove([member], removal.confirmedThreads)}
+                  />,
+                ]),
+          ];
+        })}
       </GroupedSection>
       {members.map((member) => (
         <ProjectRepositoriesSection
@@ -258,12 +292,13 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
       ))}
       <GroupedSection>
         <ConfirmRow
+          key={projectRemoval.armKey}
           icon="trash"
           title={m(msg("Remove project"))}
-          confirmTitle={plan(members).confirmationMessage}
+          confirmTitle={projectRemoval.confirmationMessage}
           destructive
           disabled={pending || !members.every(connected)}
-          onConfirm={() => remove(members)}
+          onConfirm={() => remove(members, projectRemoval.confirmedThreads)}
         />
       </GroupedSection>
       {error === null ? null : <Note tone="danger">{error}</Note>}

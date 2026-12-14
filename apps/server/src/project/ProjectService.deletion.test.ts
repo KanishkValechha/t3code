@@ -280,6 +280,69 @@ it.effect("retries a partial project deletion without repeating child events or 
   }).pipe(Effect.provide(layerDatabase)),
 );
 
+it.effect("keeps a project that gained threads after its removal was confirmed", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:threads-added");
+    const confirmedId = ThreadId.make("thread:confirmed");
+    const addedId = ThreadId.make("thread:added");
+    const olderSettledId = ThreadId.make("thread:older-settled");
+    yield* seedProject(projectId);
+    yield* TestClock.setTime(Date.parse("2026-09-04T12:00:00.000Z"));
+
+    yield* Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const service = yield* ProjectService.make;
+      const olderSettled = nativeThreadCreated(projectId, olderSettledId);
+      yield* eventSink.write({
+        events: [
+          nativeThreadCreated(projectId, confirmedId),
+          nativeThreadCreated(projectId, addedId),
+          {
+            ...olderSettled,
+            payload: {
+              ...olderSettled.payload,
+              settledOverride: "settled",
+              settledAt: olderSettled.payload.createdAt,
+            },
+          },
+        ],
+      });
+      // The client never loads older settled threads; its cut and count stand in for them.
+      const before = "2026-06-01T00:00:00.000Z";
+      const refuse = (key: string, threadIds: ReadonlyArray<ThreadId>, count: number) =>
+        service
+          .delete({
+            commandId: CommandId.make(`command:threads-added:${key}`),
+            projectId,
+            force: true,
+            confirmedThreads: { threadIds, olderSettled: { before, count } },
+          })
+          .pipe(Effect.flip);
+
+      // A new thread, and one imported already settled before the cut.
+      for (const refused of [
+        yield* refuse("new", [confirmedId], 1),
+        yield* refuse("imported", [confirmedId, addedId], 0),
+      ]) {
+        assert.equal(refused._tag, "ProjectNotEmptyError");
+      }
+      assert.isTrue(Option.isSome(yield* service.getById(projectId)));
+      for (const threadId of [confirmedId, addedId, olderSettledId]) {
+        assert.isNull((yield* projections.getThreadProjection(threadId)).thread.deletedAt);
+      }
+
+      const deleted = yield* service.delete({
+        commandId: CommandId.make("command:threads-added:current"),
+        projectId,
+        force: true,
+        confirmedThreads: { threadIds: [confirmedId, addedId], olderSettled: { before, count: 1 } },
+      });
+      assert.isNotNull(deleted.deletedAt);
+    }).pipe(Effect.provide(layerServices));
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
 it.effect(
   "hydrates a migrated transcript before deleting its project and cleaning attachments",
   () =>

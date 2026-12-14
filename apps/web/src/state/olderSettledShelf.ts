@@ -6,6 +6,7 @@ import {
   sortOlderSettledScopes,
   unloadedOlderSettledCount,
   wantedOlderSettledPages,
+  type OlderSettled,
   type OlderSettledScope,
 } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
@@ -125,4 +126,9 @@ export function readUnloadedThreadCount(
       ),
     ),
   });
+}
+
+/** Where an environment's shell cut older settled threads, if it did, and their counts. */
+export function readOlderSettled(environmentId: EnvironmentId): OlderSettled | null {
+  return appAtomRegistry.get(olderSettledThreads.olderSettledAtom(environmentId));
 }

@@ -4103,6 +4103,9 @@ export const layerWsRpc = (
                     cause._tag === "ProjectNotEmptyError" || cause._tag === "ProjectInvalidError"
                       ? cause.message
                       : "Failed to mutate project.",
+                  ...(cause._tag === "ProjectNotEmptyError" && cause.threadsAdded
+                    ? { threadsAdded: true }
+                    : {}),
                   cause,
                 }),
             ),

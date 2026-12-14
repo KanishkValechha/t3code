@@ -239,6 +239,13 @@ export const ProjectUpdatePayload = Schema.Struct({
 });
 export type ProjectUpdatePayload = typeof ProjectUpdatePayload.Type;
 
+export const ProjectDeleteConfirmedThreads = Schema.Struct({
+  threadIds: Schema.Array(ThreadId),
+  // The client's shell cut and its count of the project's threads settled before it.
+  olderSettled: Schema.optional(Schema.Struct({ before: IsoDateTime, count: NonNegativeInt })),
+});
+export type ProjectDeleteConfirmedThreads = typeof ProjectDeleteConfirmedThreads.Type;
+
 export const ProjectMutation = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("project.create"),
@@ -260,6 +267,9 @@ export const ProjectMutation = Schema.Union([
     commandId: CommandId,
     projectId: ProjectId,
     force: Schema.optional(Schema.Boolean),
+    // What the user agreed to delete: a forced delete is refused when the project has another
+    // listed thread, unless it settled before the client's cut and is within its count.
+    confirmedThreads: Schema.optional(ProjectDeleteConfirmedThreads),
   }),
 ]);
 export type ProjectMutation = typeof ProjectMutation.Type;
@@ -269,6 +279,7 @@ export class ProjectMutationError extends Schema.TaggedError<ProjectMutationErro
   {
     commandId: CommandId,
     message: Schema.String,
+    threadsAdded: Schema.optional(Schema.Literal(true)),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {}

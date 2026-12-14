@@ -1,5 +1,5 @@
 import { msg } from "gt-i18n";
-import { translatableMessage } from "../errors/translatable.ts";
+import { translatableMessage, withI18nMessage } from "../errors/translatable.ts";
 import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import {
   type ThreadLinkedPullRequest,
@@ -17,6 +17,7 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2GetThreadProjectionInput,
   type PlanId,
+  type ProjectDeleteConfirmedThreads,
   type ProjectId,
   type ProjectIconOverride,
   type ProjectScript,
@@ -94,6 +95,7 @@ export interface UpdateProjectInput extends CommandMetadata {
 export interface DeleteProjectInput extends CommandMetadata {
   readonly projectId: ProjectId;
   readonly force?: boolean;
+  readonly confirmedThreads?: ProjectDeleteConfirmedThreads;
 }
 
 export interface CreateThreadInput extends CommandMetadata {
@@ -501,6 +503,7 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly commandId: CommandId;
         readonly projectId: ProjectId;
         readonly force?: boolean;
+        readonly confirmedThreads?: ProjectDeleteConfirmedThreads;
       },
 ) {
   return yield* request(WS_METHODS.projectsMutate, mutation);
@@ -561,7 +564,19 @@ export const deleteProject = Effect.fn("EnvironmentCommands.deleteProject")(func
     commandId: yield* allocateCommandId(input),
     projectId: input.projectId,
     ...(input.force === undefined ? {} : { force: input.force }),
-  });
+    ...(input.confirmedThreads === undefined ? {} : { confirmedThreads: input.confirmedThreads }),
+  }).pipe(
+    Effect.mapError((error) =>
+      error._tag === "ProjectMutationError" && error.threadsAdded === true
+        ? withI18nMessage(
+            error,
+            msg(
+              "New threads were added to this project after you asked to remove it, so it was kept. Review them and try again.",
+            ),
+          )
+        : error,
+    ),
+  );
 });
 
 export const createThread = Effect.fn("EnvironmentCommands.createThread")(function* (
